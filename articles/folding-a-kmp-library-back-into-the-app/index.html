@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>One platform left: folding a Kotlin Multiplatform library back into the Android app</title>
+<meta name="description" content="Why we moved a shared Kotlin Multiplatform library back into our Android app once iOS stopped using it, how we did it in steps a reviewer can check, and the bugs we found in the seam.">
+<link rel="canonical" href="https://chands.github.io/articles/folding-a-kmp-library-back-into-the-app/">
+<meta property="og:type" content="article">
+<meta property="og:title" content="One platform left: folding a Kotlin Multiplatform library back into the Android app">
+<meta property="og:description" content="Why we moved a shared Kotlin Multiplatform library back into our Android app once iOS stopped using it, how we did it in steps a reviewer can check, and the bugs we found in the seam.">
+<meta property="og:url" content="https://chands.github.io/articles/folding-a-kmp-library-back-into-the-app/">
+<meta property="article:published_time" content="2026-12-18">
+<style>
+  :root { --bg: #ffffff; --text: #1c1c1e; --muted: #6b6b70; --line: #e5e5ea; --accent: #0a6cff; --card: #f5f6fa; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #000000; --text: #f2f2f7; --muted: #a1a1a6; --line: #2c2c2e; --accent: #4a9dff; --card: #1c1c1e; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 17px/1.65 -apple-system, "Segoe UI", Roboto, system-ui, sans-serif; }
+  main { max-width: 720px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 1.9rem; line-height: 1.2; margin: 8px 0 8px; }
+  h2 { font-size: 1.3rem; line-height: 1.3; margin: 40px 0 8px; }
+  h3 { font-size: 1.08rem; margin: 28px 0 6px; }
+  p, li { color: var(--text); }
+  li { margin: 6px 0; }
+  .muted { color: var(--muted); font-size: .92rem; }
+  a { color: var(--accent); }
+  code { font: .88em/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--card); padding: 1px 5px; border-radius: 5px; }
+  pre { background: var(--card); border-radius: 12px; padding: 14px 16px; overflow-x: auto; }
+  pre code { background: none; padding: 0; font-size: .84rem; }
+  footer { margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--line); }
+</style>
+</head>
+<body>
+<main>
+<article>
+<h1>One platform left: folding a Kotlin Multiplatform library back into the Android app</h1>
+<p class="muted">18 December 2026 · 7 min read</p>
+<p>When we started, sharing a domain layer between Android and iOS with Kotlin Multiplatform looked like an easy win. We wrote the API models, repositories and caching rules once, published them as a library, and both apps used it.</p>
+<p>Later, the iOS app moved those features to its own native code. Nothing broke. The library kept building, and the Android app kept using it. It took us a while to notice that we were still paying for code sharing without sharing any code.</p>
+<p>This post covers three things:</p>
+<ul>
+<li>How we noticed.</li>
+<li>How we moved the library back into the Android app.</li>
+<li>The bugs we found in the seam between the two.</li>
+</ul>
+<h2>A library with one consumer adds a step to every change</h2>
+<p>A shared library puts a release between a change and the app that uses it. With two consumers, that release buys something, because both apps get the same fix at once. With one consumer it buys nothing, and you still pay for it on every change.</p>
+<p>For us, adding one field to an API model took four steps across two repositories:</p>
+<ol>
+<li>Open a merge request in the library repository and get it reviewed.</li>
+<li>Publish a new library version.</li>
+<li>Bump the version in the app.</li>
+<li>Open the app merge request that uses the new field.</li>
+</ol>
+<p>Step 2 is where the time went. App feature work waited on a library release that only the app needed. So people worked around the wait, and each workaround left a trace in the build files:</p>
+<pre><code class="language-kotlin">// settings.gradle.kts
+// A copy published to the local Maven repository wins over the released one.
+dependencyResolutionManagement {
+    repositories {
+        mavenLocal {
+            content { includeGroup(&quot;com.example.domain&quot;) }
+        }
+        google()
+        mavenCentral()
+    }
+}
+
+// build.gradle.kts
+// Every module is pinned to a library build cut from a feature branch.
+allprojects {
+    configurations.all {
+        resolutionStrategy.force(&quot;com.example.domain:domain-android:0.9.3-feature-x&quot;)
+    }
+}
+</code></pre>
+<p>Neither line is wrong on its own. Together, they mean the app no longer builds from a released artifact. A teammate who pulls the branch can't compile it without your local Maven repository. We had commits that existed only to undo these lines once a release caught up. The library repository also grew a release branch for almost every app release, because the two always moved together.</p>
+<h2>Signs it's time to fold a library back</h2>
+<p>We asked ourselves these questions. If most of the answers are yes, the library has become an extra build step.</p>
+<ul>
+<li>Does only one app use the library, with no other consumer planned?</li>
+<li>Do changes land in pairs, one library merge request and one app merge request?</li>
+<li>Does the library's version only ever move with the app's releases?</li>
+<li>Does the app pin snapshot or feature-branch builds of the library?</li>
+<li>Does the library wire its own objects by hand, next to an app that already uses dependency injection?</li>
+</ul>
+<p>The last question is easy to miss. A multiplatform library can't use the Android app's DI framework, so it builds its own repositories, HTTP clients and JSON settings. The app never sees that wiring, and that's where we later found bugs.</p>
+<h2>Move it in steps a reviewer can check</h2>
+<p>The move touched a few hundred files. Most of the diff was code that only changed location. We ordered the work so that a reviewer could check each step on its own, and so the app kept working after every step.</p>
+<ol>
+<li><strong>Copy the library into the repository as a Gradle module, unchanged.</strong> Add the Android source set as an in-repo module. Switch the app from the published artifact to <code>project(":domain")</code>. Behavior doesn't change, and the existing tests confirm it. From here on, every step is an ordinary refactor inside one repository.</li>
+<li><strong>Delete what the app never used.</strong> A shared library carries code for every platform. Once it's a module, the IDE and R8 show which classes the app actually reaches. Delete the rest before you move anything, so you never move dead code.</li>
+<li><strong>Move each feature's code into the module that owns the feature.</strong> Models, repositories and mappers go next to the screens that use them. The few truly shared types, such as the network response wrapper, go into an existing common module. When the temporary <code>:domain</code> module is empty, delete it.</li>
+<li><strong>Replace the hand-built wiring with the app's DI.</strong> Repositories, clients and coroutine dispatchers now come from the same graph as the rest of the app. Where a use case only forwarded a call to a repository, inject the repository and delete the use case.</li>
+<li><strong>Clean up the build.</strong> A library can't know which of its classes a consumer uses, so ours shipped R8 keep rules for a whole package. Inside the app, those rules only stopped R8 from shrinking, so we removed them. We also regenerated the baseline profile, which still listed classes we had deleted.</li>
+<li><strong>Port the branches that are still open.</strong> Feature branches that were bumping the library version had to move their new fields into the app's own models. Announce the switch date early, because every open branch pays this cost once.</li>
+</ol>
+<h2>The bugs we found in the seam</h2>
+<p>We expected a mechanical move, but it produced more than a dozen small fixes. The library's code wasn't worse than the app's. It sat behind a published artifact, so the app's reviewers and tests never looked inside it. Once it was ordinary app code, they did.</p>
+<h3>A catch-all swallowed cancellation</h3>
+<p>The library wrapped repository calls in a helper that caught <code>Throwable</code> and turned it into a failed result. Inside a coroutine, that also catches <code>CancellationException</code>. A save that was cancelled halfway looked finished to its caller. A refresh listener then served stale cached data as if it were fresh.</p>
+<pre><code class="language-kotlin">// Before. Cancellation becomes an ordinary failed result.
+suspend fun save(item: Item): Outcome&lt;Unit&gt; =
+    try {
+        dao.upsert(item)
+        Outcome.Success(Unit)
+    } catch (e: Throwable) {
+        Outcome.Failure(e)
+    }
+
+// After. Cancellation keeps propagating, and other errors are still failures.
+suspend fun save(item: Item): Outcome&lt;Unit&gt; =
+    try {
+        dao.upsert(item)
+        Outcome.Success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Outcome.Failure(e)
+    }
+</code></pre>
+<p><code>runCatching</code> has the same trap. If you write a result helper for suspend code, rethrow <code>CancellationException</code> before you handle anything else.</p>
+<h3>A result type's <code>map</code> hid mapper crashes</h3>
+<p>The library's result type ran the lambda passed to <code>map</code> inside a <code>try</code>, and turned any exception into a failed result. Our ViewModels converted API data to UI state inside that <code>map</code> and ignored the value it returned. So when a mapper threw, the exception went nowhere. The screen stayed in its old state, and nothing reached the logs or the crash reporter. We moved the mapping out of <code>map</code>. Now a mapper exception propagates like any other bug, so tests and crash reporting see it.</p>
+<h3>HTTP errors came back as successful results</h3>
+<p>The network client never returned a failure for an HTTP error. Instead, it built a small JSON error document from the status code and message, and returned that as a successful string result. Every caller had to parse the body a second time to learn that the request had failed. The client didn't escape the message either, so an error message that contained a quote produced invalid JSON. We changed the client to return HTTP errors as failures that carry the status code and the message.</p>
+<h3>A logout raced with a cache write</h3>
+<p>On logout, the app cleared the local cache. A fetch that started before the logout could finish after it and write the previous user's data back. The clear and the write went through separate objects that the library built by hand, so nothing ordered them. Once one repository owned both, we ordered them. We also stopped caching results from fetches that started before a logout.</p>
+<p>None of these bugs were unusual. Code review catches bugs like these when reviewers can see the code.</p>
+<h2>What we gave up</h2>
+<p>Folding a shared library back has real costs, and in some cases it's the wrong call.</p>
+<ul>
+<li><strong>Sharing again gets harder.</strong> If the other platform might return to shared code, keep the library and accept the release step.</li>
+<li><strong>The two apps can drift apart.</strong> Before, both apps could parse the API with the same models. Now each app owns its own. Treat the API contract as the shared piece instead of the code, and have both platforms review contract changes.</li>
+<li><strong>More consumers change the math.</strong> If two apps use the library, or an app and a partner SDK, the release step is doing its job. Keep it.</li>
+</ul>
+<p>This isn't an argument against Kotlin Multiplatform. It's an argument for counting consumers. Shared code pays off while more than one platform uses it. When only one platform is left, the library is an extra build step, and that step also keeps the code out of reviewers' view.</p>
+<h2>Checklist</h2>
+<ul>
+<li>Count each internal library's consumers once a quarter.</li>
+<li>For a library with one consumer, check how often its changes land in pairs.</li>
+<li>Treat snapshot pins and <code>mavenLocal</code> overrides in the app build as a warning.</li>
+<li>To fold a library back, import it unchanged first, delete dead code second, and move code third.</li>
+<li>Leave time for the bugs the move exposes. Reviewers will read code they have never seen before.</li>
+</ul>
+</article>
+<footer class="muted"><a href="../../">Home</a> · <a href="https://github.com/chands">Contact</a></footer>
+</main>
+</body>
+</html>
