@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Articles</title>
+<meta name="description" content="Articles on Android, Kotlin and engineering practice.">
+<link rel="canonical" href="https://chands.github.io/articles/">
+<style>
+  :root { --bg: #ffffff; --text: #1c1c1e; --muted: #6b6b70; --line: #e5e5ea; --accent: #0a6cff; --card: #f5f6fa; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #000000; --text: #f2f2f7; --muted: #a1a1a6; --line: #2c2c2e; --accent: #4a9dff; --card: #1c1c1e; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.55 -apple-system, "Segoe UI", Roboto, system-ui, sans-serif; }
+  main { max-width: 1040px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 1.9rem; line-height: 1.2; margin: 8px 0 24px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 16px; }
+  .card { display: flex; flex-direction: column; gap: 8px; padding: 20px; border-radius: 14px; background: var(--card);
+          border: 1px solid var(--line); color: inherit; text-decoration: none; transition: border-color .15s, transform .15s; }
+  .card:hover, .card:focus-visible { border-color: var(--accent); transform: translateY(-2px); }
+  .card h2 { font-size: 1.12rem; line-height: 1.3; margin: 0; }
+  .card p { margin: 0; }
+  .card .muted { margin-top: auto; padding-top: 8px; }
+  .muted { color: var(--muted); font-size: .9rem; }
+  a { color: var(--accent); }
+  footer { margin-top: 48px; padding-top: 16px; border-top: 1px solid var(--line); }
+</style>
+</head>
+<body>
+<main>
+<h1>Articles</h1>
+<div class="grid">
+  <a class="card" href="folding-a-kmp-library-back-into-the-app/">
+    <h2>One platform left: folding a Kotlin Multiplatform library back into the Android app</h2>
+    <p>Why we moved a shared Kotlin Multiplatform library back into our Android app once iOS stopped using it, how we did it in steps a reviewer can check, and the bugs we found in the seam.</p>
+    <p class="muted">18 December 2026 · 7 min read</p>
+  </a>
+</div>
+<footer class="muted"><a href="../">Home</a> · <a href="https://github.com/chands">Contact</a></footer>
+</main>
+</body>
+</html>
